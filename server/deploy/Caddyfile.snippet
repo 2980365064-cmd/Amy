@@ -1,0 +1,12 @@
+	# 艾米：加在中转站 Caddyfile 的 your-server.example.com 站点里（reverse_proxy relay:8000 之前）
+	handle_path /amy/* {
+		request_body {
+			max_size 2GB
+		}
+		reverse_proxy amy:8000 {
+			transport http {
+				read_timeout 30m
+				write_timeout 30m
+			}
+		}
+	}

@@ -1,0 +1,16 @@
+name: amy_actions
+description: 艾米执行手机动作（闹钟、计时、导航、拨号、短信、打开 App、手电筒、搜索），悬浮窗里也能用
+version: 0.0.1
+publish_to: none
+environment:
+  sdk: ^3.0.0
+  flutter: ">=3.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.amy.actions
+        pluginClass: AmyActionsPlugin

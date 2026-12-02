@@ -1,0 +1,23 @@
+# 部署在 /opt/amy，加入中转站的 docker 网络，由中转站的 Caddy 反代 https://your-server.example.com/amy/
+services:
+  amy:
+    build: .
+    container_name: amy
+    restart: always
+    env_file: .env
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./data:/data
+      # 书架：各本书的原稿（Mac 上 书架/deploy.sh 同步过来，只读）；艾米出的书输出到 /books/amy-clients/
+      - /opt/books/src:/books-src:ro
+      - /opt/books/site/amy-clients:/shelf-out
+    expose:
+      - "8000"
+    networks:
+      - relay
+
+networks:
+  relay:
+    name: bailian-relay_default
+    external: true

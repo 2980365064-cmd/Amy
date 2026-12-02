@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="amy_a11y_label">艾米 · 看一看</string>
+    <string name="amy_a11y_desc">点悬浮窗“看一看”时截取当前屏幕交给艾米识别。截图只在内存和缓存里，用完即删，不保存到相册；另外，让艾米导航时，只在高德地图里帮你点一下“开始导航”；其他 App 的内容一概不读。</string>
+</resources>
