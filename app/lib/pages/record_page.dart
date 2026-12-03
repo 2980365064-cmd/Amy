@@ -19,6 +19,10 @@ const statusText = {
   'failed': '失败',
 };
 
+/// 通知栏开关 / 桌面小组件点一下：没在录就开录，在录就停。
+/// 置 true 表示有一次待处理的切换；冷启动时录音页还没建好，建好后再处理。
+final recordToggle = ValueNotifier(false);
+
 class RecordPage extends StatefulWidget {
   const RecordPage({super.key});
   @override
@@ -44,6 +48,8 @@ class _RecordPageState extends State<RecordPage> {
     rec.addListener(_onChange);
     st.addListener(_onChange);
     recordForClient.addListener(_fromClientPage);
+    recordToggle.addListener(_toggle);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _toggle());
     _load();
   }
 
@@ -56,6 +62,24 @@ class _RecordPageState extends State<RecordPage> {
       clientMode = true;
       client = c;
     });
+  }
+
+  bool _toggling = false;
+  Future<void> _toggle() async {
+    if (_toggling || !recordToggle.value) return;
+    recordToggle.value = false;
+    _toggling = true;
+    try {
+      if (rec.recording) {
+        await _stop();
+      } else {
+        // 一键开录：不弹选客户，直接按自动识别录（录完可在详情页「归到客户」）
+        clientMode = false;
+        await _start();
+      }
+    } finally {
+      _toggling = false;
+    }
   }
 
   Future<void> _chooseClient() async {
@@ -74,6 +98,7 @@ class _RecordPageState extends State<RecordPage> {
     rec.removeListener(_onChange);
     st.removeListener(_onChange);
     recordForClient.removeListener(_fromClientPage);
+    recordToggle.removeListener(_toggle);
     rec.dispose();
     super.dispose();
   }
@@ -95,6 +120,8 @@ class _RecordPageState extends State<RecordPage> {
     if (recordings.any((r) => !['done', 'failed'].contains(r['status']))) {
       _poll = Timer(const Duration(seconds: 5), _load);
     }
+    // 前台时也顺手检查：在别的页面也能收到「报告好了」
+    if (Platform.isAndroid) Reminders.checkReports(api).catchError((_) {});
     _retryPending();
   }
 
@@ -184,7 +211,7 @@ class _RecordPageState extends State<RecordPage> {
     _uploading = true;
     setState(() => uploadProgress = 0);
     try {
-      await api.uploadRecording(
+      final up = await api.uploadRecording(
         title: job['title'],
         template: job['template'],
         source: job['source'],
@@ -196,6 +223,7 @@ class _RecordPageState extends State<RecordPage> {
         speakerCount: job['speaker_count'],
         onProgress: (p) => mounted ? setState(() => uploadProgress = p) : null,
       );
+      if (Platform.isAndroid && up['id'] != null) Reminders.watchReport(up['id']).catchError((_) {});
       st.pendingUploads.removeWhere((j) => j['mic'] == job['mic']);
       await st.savePendingUploads();
       // 上传成功后删除本机文件，省空间（服务器保留 30 天）

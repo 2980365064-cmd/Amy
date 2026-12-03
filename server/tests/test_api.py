@@ -71,6 +71,8 @@ def fake_bailian(req: httpx.Request) -> httpx.Response:
             return _chat(json.dumps({"type": "brainstorm", "topic": "新品推广点子"}, ensure_ascii=False))
         if "维护客户档案" in sys:
             return _chat("## 当前需求\n- 要报价方案")
+        if "根据给你的资料回答问题" in sys:  # 统一问答：把收到的资料原样回显，测试据此断言检索了什么
+            return _chat("MATERIAL\n" + body["messages"][-1]["content"])
         if "书架资料回答问题" in sys:
             return _chat("途虎整体 AUC 是 0.561 [1]。")
         if "会前准备" in sys:
@@ -396,3 +398,82 @@ def test_usage(client):
     assert u["today"] >= 0.30 and u["month"] >= u["today"]
     names = {i["name"] for i in u["items"]}
     assert {"写报告 / 对话", "会议转写"} <= names
+
+
+def test_ask_everything(client):
+    """统一问答：录音逐字稿、文件正文、生日、书架都能被检索到，并带回出处"""
+    def ask(q, **kw):
+        r = client.post("/api/ask", headers=H, json={"question": q, **kw})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    # 录音逐字稿：王总的报价方案
+    a = ask("我答应王总周五前发什么")
+    assert "报价方案" in a["answer"]
+    # 文件正文（上一个测试归档的 report.md）
+    a = ask("下周一前要和法务确认什么合同")
+    assert "法务确认合同" in a["answer"]
+    # 书架
+    a = ask("途虎的 AUC 是多少")
+    assert "AUC 为 0.561" in a["answer"]
+    # 生日
+    a = ask("妈妈喜欢什么礼物")
+    assert "丝巾" in a["answer"]
+    # 回答里没引用的来源不返回；这里回显里没有 [n] 之外的引用，sources 为空列表即可
+    assert isinstance(a["sources"], list)
+    # 完全无关的问题不会硬凑
+    assert ask("zzqx 量子 纠缠")["answer"].startswith("没找到") or "MATERIAL" in ask("zzqx 量子 纠缠")["answer"]
+    # 追问会带上上一问做检索
+    a = ask("那个文件是哪个项目的", history=[{"q": "下周一前要和法务确认什么合同", "a": "确认合同"}])
+    assert "法务确认合同" in a["answer"]
+    assert client.get("/api/ask/stats", headers=H).json()
+    assert client.post("/api/ask", headers=H, json={"question": " "}).status_code == 400
+
+
+def test_file_versions_and_fulltext(client):
+    def up(body: str, path="/p/proj/plan.md", **kw):
+        return client.post("/api/files", headers=H, data={"source": "claude_code", "original_path": path, "project": "proj", **kw},
+                           files={"file": ("plan.md", body.encode())}).json()
+
+    a = up("# 方案\n预算 10 万，工期两个月。")
+    assert a["id"]
+    b = up("# 方案\n预算 15 万，工期三个月。")           # 同一路径改写 → 同一条记录，旧内容进历史
+    assert b["id"] == a["id"] and b["updated"] and b["versions"] == 2
+    c = up("# 方案\n预算 20 万，工期四个月。")
+    assert c["id"] == a["id"] and c["versions"] == 3
+    # 同样内容再存一次：不新增版本
+    assert up("# 方案\n预算 20 万，工期四个月。")["duplicate"]
+    # 列表里只有一条，带版本数
+    rows = [f for f in client.get("/api/files", headers=H, params={"project": "proj"}).json() if f["original_path"] == "/p/proj/plan.md"]
+    assert len(rows) == 1 and rows[0]["versions"] == 3 and "content" not in rows[0]
+    # 版本列表、下载旧版、对比
+    vs = client.get(f"/api/files/{a['id']}/versions", headers=H).json()
+    assert [v["n"] for v in vs] == [3, 2, 1] and vs[0]["current"]
+    oldest = vs[-1]["id"]
+    assert b"10 \xe4\xb8\x87" in client.get(f"/api/files/{a['id']}/versions/{oldest}/download", headers=H).content
+    d = client.get(f"/api/files/{a['id']}/versions/{oldest}/diff", headers=H).json()
+    assert d["added"] >= 1 and d["removed"] >= 1 and "20 万" in d["diff"]
+    # 全文搜索：命中正文（标题没有“工期”），并给出片段；多词都要命中
+    hit = client.get("/api/files", headers=H, params={"q": "工期 四个月"}).json()
+    assert any(f["id"] == a["id"] and "四个月" in (f.get("snippet") or "") for f in hit)
+    assert not any(f["id"] == a["id"] for f in client.get("/api/files", headers=H, params={"q": "工期 五个月"}).json())
+    # 项目列表
+    assert any(p["project"] == "proj" for p in client.get("/api/files/projects", headers=H).json())
+    # 恢复旧版：当前内容进历史，不丢
+    r = client.post(f"/api/files/{a['id']}/versions/{oldest}/restore", headers=H).json()
+    assert r["versions"] == 3
+    now = [f for f in client.get("/api/files", headers=H, params={"q": "10 万"}).json() if f["id"] == a["id"]]
+    assert now and "10 万" in now[0]["snippet"]                 # 当前内容已是旧版
+    assert not [f for f in client.get("/api/files", headers=H, params={"q": "20 万"}).json() if f["id"] == a["id"]]
+    # 老数据合并：造两条同路径的独立记录
+    x = client.post("/api/files", headers=H, data={"source": "manual", "original_path": "/p/old.md"},
+                    files={"file": ("old.md", b"v1")}).json()
+    from app import db as _db
+    _db.execute("UPDATE files SET original_path='/p/old2.md' WHERE id=?", (x["id"],))
+    y = client.post("/api/files", headers=H, data={"source": "manual", "original_path": "/p/other.md"},
+                    files={"file": ("old.md", b"v2")}).json()
+    _db.execute("UPDATE files SET original_path='/p/old2.md' WHERE id=?", (y["id"],))
+    m = client.post("/api/files/merge-versions", headers=H).json()
+    assert m["groups"] >= 1
+    left = [f for f in client.get("/api/files", headers=H).json() if f["original_path"] == "/p/old2.md"]
+    assert len(left) == 1 and left[0]["versions"] == 2

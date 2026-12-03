@@ -9,6 +9,7 @@ import '../reminders.dart';
 import '../state.dart';
 import '../theme.dart';
 import 'books_page.dart' show openInBrowser;
+import 'file_versions.dart';
 import 'clients_page.dart' show pickClient;
 import '../widgets/web_view_page.dart';
 
@@ -29,6 +30,8 @@ class _FilesPageState extends State<FilesPage> {
   final st = AppState.instance;
   List<Json> files = [];
   String? source;
+  String? project;            // null = 全部项目；'-' = 没有项目的
+  List<Json> projects = [];
   final search = TextEditingController();
 
   @override
@@ -39,21 +42,28 @@ class _FilesPageState extends State<FilesPage> {
 
   Future<void> _load() async {
     if (st.api == null) return;
-    final r = await guard(context, () => st.api!.files(source: source, q: search.text.trim()));
+    final r = await guard(context, () => st.api!.files(source: source, q: search.text.trim(), project: project));
     if (r != null && mounted) setState(() => files = r);
+    st.api!.fileProjects().then((p) {
+      if (mounted) setState(() => projects = p);
+    }).catchError((_) {});
   }
 
   bool _isText(Json f) => RegExp(r'\.(md|txt|csv|json)$', caseSensitive: false).hasMatch(f['filename'] ?? '');
 
-  Future<String?> _download(Json f) async {
+  Future<String?> _download(Json f, {String? vid, String? name}) async {
     final dir = Platform.isMacOS
         ? Directory('${Platform.environment['HOME']}/Downloads/艾米')
         : Directory('${(await getApplicationDocumentsDirectory()).path}/files');
     await dir.create(recursive: true);
-    final path = '${dir.path}/${f['title']}';
+    final path = '${dir.path}/${name ?? f['title']}';
     if (!mounted) return null;
     final ok = await guard(context, () async {
-      await st.api!.downloadFile(f['id'], path);
+      if (vid != null) {
+        await st.api!.downloadFileVersion(f['id'], vid, path);
+      } else {
+        await st.api!.downloadFile(f['id'], path);
+      }
       return true;
     });
     return ok == true ? path : null;
@@ -161,6 +171,30 @@ class _FilesPageState extends State<FilesPage> {
     }
   }
 
+  Future<void> _showVersions(Json f) async {
+    final changed = await showFileVersions(context, f, onDownload: (vid, title) async {
+      final path = await _download(f, vid: vid, name: 'v-$title');
+      if (path == null || !mounted) return;
+      if (Platform.isMacOS) {
+        await Process.run('open', ['-R', path]);
+      } else {
+        showMsg(context, '已保存到 $path');
+      }
+    });
+    if (changed && mounted) _load();
+  }
+
+  /// 按时间分组的小标题
+  String _group(String iso) {
+    final t = DateTime.parse(iso).toLocal(), n = DateTime.now();
+    final d = DateTime(n.year, n.month, n.day).difference(DateTime(t.year, t.month, t.day)).inDays;
+    if (d <= 0) return '今天';
+    if (d == 1) return '昨天';
+    if (d < 7) return '本周';
+    if (d < 31) return '本月';
+    return '更早';
+  }
+
   /// 选一个客户，把这份报告放进他的「分析报告」
   Future<void> _toClient(Json f) async {
     final c = await pickClient(context);
@@ -190,7 +224,7 @@ class _FilesPageState extends State<FilesPage> {
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                 child: TextField(
                   controller: search,
-                  decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: '搜索文件名、路径、项目'),
+                  decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: '搜索文件名、路径、项目、正文内容'),
                   onSubmitted: (_) => _load(),
                 ),
               ),
@@ -212,6 +246,29 @@ class _FilesPageState extends State<FilesPage> {
                     ),
                 ]),
               ),
+              if (projects.where((p) => p['project'] != '').isNotEmpty)
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: Row(children: [
+                    for (final e in [
+                      (null, '全部项目'),
+                      for (final p in projects) (p['project'] == '' ? '-' : p['project'] as String, '${p['project'] == '' ? '无项目' : p['project']} ${p['count']}'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          avatar: e.$1 == null ? const Icon(Icons.folder_open, size: 16) : null,
+                          label: Text(e.$2),
+                          selected: project == e.$1,
+                          onSelected: (_) {
+                            setState(() => project = e.$1);
+                            _load();
+                          },
+                        ),
+                      ),
+                  ]),
+                ),
               Expanded(
                 child: RefreshIndicator(
                   onRefresh: _load,
@@ -223,7 +280,12 @@ class _FilesPageState extends State<FilesPage> {
                           )
                         ])
                       : ListView(padding: const EdgeInsets.symmetric(horizontal: 12), children: [
-                          for (final f in files)
+                          for (final (i, f) in files.indexed) ...[
+                            if (i == 0 || _group(files[i - 1]['updated_at']) != _group(f['updated_at']))
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(4, 10, 0, 2),
+                                child: Text(_group(f['updated_at']), style: const TextStyle(fontSize: 12, color: Neon.textDim)),
+                              ),
                             GlassCard(
                               padding: EdgeInsets.zero,
                               margin: const EdgeInsets.symmetric(vertical: 4),
@@ -234,8 +296,24 @@ class _FilesPageState extends State<FilesPage> {
                                 Text([
                                   fileSourceText[f['source']] ?? f['source'],
                                   if (f['project'] != null) f['project'],
-                                  fmtTime(DateTime.parse(f['created_at'])),
+                                  fmtTime(DateTime.parse(f['updated_at'])),
                                 ].join(' · ')),
+                                if (f['snippet'] != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Text(f['snippet'], maxLines: 2, overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 12, color: Neon.cyan)),
+                                  ),
+                                if ((f['versions'] ?? 1) > 1)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: ActionChip(
+                                      avatar: const Icon(Icons.history, size: 14),
+                                      label: Text('${f['versions']} 个版本'),
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () => _showVersions(f),
+                                    ),
+                                  ),
                                 ?_shelfStatus(f),
                                 if (f['suggest_client'] != null) _suggest(f),
                               ]),
@@ -252,6 +330,7 @@ class _FilesPageState extends State<FilesPage> {
                                   if (v == 'open') _open(f);
                                   if (v == 'save') _saveLocal(f);
                                   if (v == 'client') _toClient(f);
+                                  if (v == 'versions') _showVersions(f);
                                   if (v == 'unclient') _removeClient(f);
                                   if (v == 'delete') {
                                     await guard(context, () => st.api!.deleteFile(f['id']));
@@ -261,6 +340,7 @@ class _FilesPageState extends State<FilesPage> {
                                 itemBuilder: (_) => [
                                   const PopupMenuItem(value: 'open', child: Text('查看')),
                                   if (f['filename'] != null) const PopupMenuItem(value: 'save', child: Text('下载到本机')),
+                                  if ((f['versions'] ?? 1) > 1) const PopupMenuItem(value: 'versions', child: Text('版本历史')),
                                   const PopupMenuItem(value: 'client', child: Text('放进客户分析报告…')),
                                   if (f['client_name'] != null)
                                     PopupMenuItem(value: 'unclient', child: Text('从「${f['client_name']}」拿出')),
@@ -269,6 +349,7 @@ class _FilesPageState extends State<FilesPage> {
                               ),
                               ]),
                             )),
+                          ],
                         ]),
                 ),
               ),

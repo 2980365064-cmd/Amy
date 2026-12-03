@@ -21,6 +21,8 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         initialQuick = quickAction(intent)
         initial = copyIncoming(intent)
+        // 进程刚起来不可能在录音（上次被杀时录音也一起没了），清掉残留状态
+        if (savedInstanceState == null && initialQuick == null) AmyShortcuts.setRecording(this, false)
         super.onCreate(savedInstanceState)
     }
 
@@ -31,6 +33,9 @@ class MainActivity : FlutterActivity() {
                 if (call.method == "initial") {
                     result.success(initial)
                     initial = emptyList()
+                } else if (call.method == "recordingState") {
+                    AmyShortcuts.setRecording(this, call.arguments == true)
+                    result.success(null)
                 } else if (call.method == "initialQuick") {
                     result.success(initialQuick)
                     initialQuick = null

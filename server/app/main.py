@@ -16,7 +16,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, 
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, field_validator
 
-from . import bailian, books, claude_bridge, config, dates, db, files_view, pipeline, prompts
+from . import bailian, books, claude_bridge, config, dates, db, filearchive, files_view, knowledge, pipeline, prompts
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("amy")
@@ -176,9 +176,16 @@ class RecordingPatch(BaseModel):
     client_id: str | None = None  # 传空字符串表示移出客户档案
 
 
+async def _merge_into_profile(cid: str, rec: dict) -> None:
+    try:
+        await pipeline.update_client_profile(cid, rec, rec["report"])
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("归档后更新客户档案失败 %s", cid)
+
+
 @app.patch("/api/recordings/{rec_id}", dependencies=[api])
-def patch_recording(rec_id: str, body: RecordingPatch):
-    _rec_or_404(rec_id)
+async def patch_recording(rec_id: str, body: RecordingPatch):
+    old = _rec_or_404(rec_id)
     data = body.model_dump(exclude_none=True)
     if "template" in data and not _valid_template(data["template"]):
         raise HTTPException(400, "未知模板")
@@ -188,7 +195,12 @@ def patch_recording(rec_id: str, body: RecordingPatch):
         else:
             data["client_id"] = None
     db.update("recordings", rec_id, data)
-    return _rec_or_404(rec_id)
+    rec = _rec_or_404(rec_id)
+    # 已出报告的录音新归到某客户：把这次沟通并进客户档案（后台跑，不卡界面）
+    cid = data.get("client_id")
+    if cid and cid != old.get("client_id") and rec.get("report") and rec["status"] == "done":
+        asyncio.create_task(_merge_into_profile(cid, rec))
+    return rec
 
 
 class Regenerate(BaseModel):
@@ -380,6 +392,23 @@ async def books_ask(body: BooksAsk):
     if not body.question.strip():
         raise HTTPException(400, "问题不能为空")
     return await books.ask(body.question.strip())
+
+
+class KnowledgeAsk(BaseModel):
+    question: str
+    history: list[dict] = []     # [{q, a}] 最近几轮，用来理解追问
+
+
+@app.post("/api/ask", dependencies=[api])
+async def ask_all(body: KnowledgeAsk):
+    if not body.question.strip():
+        raise HTTPException(400, "问题不能为空")
+    return await knowledge.ask(body.question.strip(), body.history)
+
+
+@app.get("/api/ask/stats", dependencies=[api])
+def ask_stats():
+    return knowledge.stats()
 
 
 @app.post("/api/clients/{cid}/prep", dependencies=[api])
@@ -660,8 +689,14 @@ def _file_out(f: dict, clients: list[dict] | None = None) -> dict:
     names = {c["id"]: c["name"] for c in clients}
     shelf_url = (f"{config.BOOKS_PUBLIC_BASE}/reports/amy-{f['id']}.html"
                  if f.get("client_id") and f.get("shelf_state") == "published" else None)
+    f = {k: v for k, v in f.items() if k != "content"}   # 正文很长，列表里不带
     return {**f, "client_name": names.get(f.get("client_id")), "shelf_url": shelf_url,
+            "versions": filearchive.version_count(f["id"]) + 1,
             "suggest_client": _suggest_client(f, clients)}
+
+
+def _no_content(f: dict) -> dict:
+    return {k: v for k, v in f.items() if k != "content"}
 
 
 @app.post("/api/files", dependencies=[api])
@@ -691,31 +726,36 @@ async def upload_file(
             if source == "artifact" and dup["source"] != "artifact":
                 patch["source"] = "artifact"
             db.update("files", dup["id"], patch)
-            return {**db.one("SELECT * FROM files WHERE id=?", (dup["id"],)), "duplicate": True}
+            return {**_no_content(db.one("SELECT * FROM files WHERE id=?", (dup["id"],))), "duplicate": True}
         new_title = _better_title(title or Path(file.filename or fname).name, fname, original_path)
-        file_data = dict(filename=fname, size=size, sha256=sha,
+        file_data = dict(filename=fname, size=size, sha256=sha, content=filearchive.extract_content(fname),
                          mime=file.content_type or mimetypes.guess_type(file.filename or "")[0], title=new_title)
-        # 同一个 Artifact 改了又发布：更新原来那条，不再多出一条
-        prev = origin_url and db.one("SELECT * FROM files WHERE origin_url=? AND deleted=0 ORDER BY created_at DESC",
-                                     (origin_url,))
+        # 同一份文件改了又存：同一个 Artifact 链接，或同一个本机路径 → 更新原记录，旧内容进版本历史
+        prev = None
+        if origin_url:
+            prev = db.one("SELECT * FROM files WHERE origin_url=? AND deleted=0 ORDER BY created_at DESC", (origin_url,))
+        if not prev and original_path:
+            prev = db.one("SELECT * FROM files WHERE original_path=? AND deleted=0 AND filename IS NOT NULL "
+                          "ORDER BY updated_at DESC", (original_path,))
         if prev:
+            filearchive.push_version(prev)
             db.update("files", prev["id"], {**file_data, "source": source, "original_path": original_path or prev["original_path"],
+                                            "origin_url": origin_url or prev["origin_url"],
                                             **({"shelf_state": "pending"} if prev["client_id"] else {})})
-            if prev["filename"]:
-                (config.FILES_DIR / prev["filename"]).unlink(missing_ok=True)
-            return {**db.one("SELECT * FROM files WHERE id=?", (prev["id"],)), "updated": True}
+            return {**_no_content(db.one("SELECT * FROM files WHERE id=?", (prev["id"],))), "updated": True,
+                    "versions": filearchive.version_count(prev["id"]) + 1}
         data.update(file_data)
     else:
         dup = db.one("SELECT * FROM files WHERE origin_url=? AND deleted=0", (origin_url,))
         if dup:
             return {**dup, "duplicate": True}
         data["title"] = title or origin_url
-    return db.one("SELECT * FROM files WHERE id=?", (db.insert("files", data)["id"],))
+    return _no_content(db.one("SELECT * FROM files WHERE id=?", (db.insert("files", data)["id"],)))
 
 
 @app.get("/api/files", dependencies=[api])
 def list_files(source: str | None = None, q: str | None = None, client_id: str | None = None,
-               limit: int = 100, offset: int = 0):
+               project: str | None = None, limit: int = 100, offset: int = 0):
     sql, args = "SELECT * FROM files WHERE deleted=0", []
     if source:
         sql += " AND source=?"
@@ -723,12 +763,41 @@ def list_files(source: str | None = None, q: str | None = None, client_id: str |
     if client_id:
         sql += " AND client_id=?"
         args.append(client_id)
-    if q:
-        sql += " AND (title LIKE ? OR original_path LIKE ? OR project LIKE ?)"
-        args += [f"%{q}%"] * 3
+    if project:
+        sql += " AND COALESCE(project, '')=?"
+        args.append("" if project == "-" else project)   # "-" = 没有项目的
+    terms = q.split() if q else []
+    if terms:
+        # 第一次全文搜索时，把还没抽取正文的文件补抽出来（之后上传时已经抽好）
+        for f in db.query("SELECT id, filename, content FROM files WHERE deleted=0 AND content IS NULL "
+                          "AND filename IS NOT NULL"):
+            filearchive.ensure_content(f)
+        for t in terms:   # 每个词都要出现（标题 / 路径 / 项目 / 正文任一处）
+            sql += " AND (title LIKE ? OR original_path LIKE ? OR project LIKE ? OR content LIKE ?)"
+            args += [f"%{t}%"] * 4
     sql += " ORDER BY updated_at DESC LIMIT ? OFFSET ?"
     clients = db.query("SELECT id, name FROM clients WHERE deleted=0")
-    return [_file_out(f, clients) for f in db.query(sql, (*args, limit, offset))]
+    rows = db.query(sql, (*args, limit, offset))
+    out = []
+    for f in rows:
+        o = _file_out(f, clients)
+        if terms and not any(t.lower() in (f["title"] or "").lower() for t in terms):
+            o["snippet"] = filearchive.snippet(f.get("content") or "", terms)   # 标题没命中，说明是正文命中
+        out.append(o)
+    return out
+
+
+@app.get("/api/files/projects", dependencies=[api])
+def file_projects():
+    """按项目浏览：每个项目有几份文件、最近什么时候动过"""
+    return db.query("SELECT COALESCE(project, '') AS project, COUNT(*) AS count, MAX(updated_at) AS last_at "
+                    "FROM files WHERE deleted=0 GROUP BY COALESCE(project, '') ORDER BY last_at DESC")
+
+
+@app.post("/api/files/merge-versions", dependencies=[api])
+def merge_file_versions():
+    """把老数据里“同一路径多条记录”并成一条 + 版本历史（手动触发一次即可，可重复执行）"""
+    return filearchive.merge_duplicates()
 
 
 @app.get("/api/files/shelf", dependencies=[api])
@@ -835,6 +904,36 @@ def public_file_view(fid: str, exp: int, sig: str):
     if page is None:
         return FileResponse(p, media_type=f["mime"] or "application/octet-stream", filename=f["title"])
     return HTMLResponse(page)
+
+
+def _version_or_404(fid: str, vid: str) -> dict:
+    v = db.one("SELECT * FROM file_versions WHERE id=? AND file_id=?", (vid, fid))
+    if not v:
+        raise HTTPException(404, "没有这个版本")
+    return v
+
+
+@app.get("/api/files/{fid}/versions", dependencies=[api])
+def file_versions(fid: str):
+    return filearchive.list_versions(_file_or_404(fid))
+
+
+@app.get("/api/files/{fid}/versions/{vid}/download", dependencies=[api])
+def download_file_version(fid: str, vid: str):
+    f, v = _file_or_404(fid), _version_or_404(fid, vid)
+    return FileResponse(config.FILES_DIR / v["filename"], media_type=f["mime"] or "application/octet-stream",
+                        filename=v["title"] or f["title"])
+
+
+@app.get("/api/files/{fid}/versions/{vid}/diff", dependencies=[api])
+def file_version_diff(fid: str, vid: str):
+    return filearchive.diff_with_current(_file_or_404(fid), _version_or_404(fid, vid))
+
+
+@app.post("/api/files/{fid}/versions/{vid}/restore", dependencies=[api])
+def restore_file_version(fid: str, vid: str):
+    filearchive.restore(_file_or_404(fid), _version_or_404(fid, vid))
+    return _file_out(_file_or_404(fid))
 
 
 @app.delete("/api/files/{fid}", dependencies=[api])

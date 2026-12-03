@@ -238,6 +238,63 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
     _load();
   }
 
+  /// 把录音归到某个客户档案下（或移出）
+  Future<void> _assignClient() async {
+    final list = await guard(context, () => api.clients());
+    if (list == null || !mounted) return;
+    final cur = rec!['client_id'];
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: const Text('归到哪个客户'),
+        children: [
+          for (final cl in list)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(c, cl['id'] as String),
+              child: Row(children: [
+                Icon(cl['id'] == cur ? Icons.check_circle : Icons.business_outlined, size: 20),
+                const SizedBox(width: 12),
+                Expanded(child: Text(cl['name'])),
+              ]),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(c, '+new'),
+            child: const Row(children: [Icon(Icons.add, size: 20), SizedBox(width: 12), Text('新建客户…')]),
+          ),
+          if (cur != null)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(c, ''),
+              child: const Row(children: [Icon(Icons.link_off, size: 20), SizedBox(width: 12), Text('移出客户档案')]),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || picked == cur || !mounted) return;
+    var cid = picked;
+    if (picked == '+new') {
+      final ctl = TextEditingController();
+      final name = await showDialog<String>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('新建客户'),
+          content: TextField(controller: ctl, autofocus: true, decoration: const InputDecoration(hintText: '客户名称')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(c, ctl.text.trim()), child: const Text('创建')),
+          ],
+        ),
+      );
+      if (name == null || name.isEmpty || !mounted) return;
+      final created = await guard(context, () => api.createClient(name));
+      if (created == null || !mounted) return;
+      cid = created['id'];
+    }
+    final ok = await guard(context, () => api.patchRecording(widget.id, {'client_id': cid}));
+    if (ok == null || !mounted) return;
+    showMsg(context, cid.isEmpty ? '已移出客户档案' : '已归档，艾米会把这次沟通并进客户档案');
+    _load();
+  }
+
   Future<void> _delete() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -285,12 +342,14 @@ class _RecordingDetailPageState extends State<RecordingDetailPage> {
                 enabled: !busy,
                 onSelected: (v) {
                   if (v == 'rename') _rename();
+                  if (v == 'client') _assignClient();
                   if (v == 'retranscribe') _retranscribe();
                   if (v == 'delete') _delete();
                   if (v.startsWith('tpl:')) _regenerate(template: v.substring(4));
                 },
                 itemBuilder: (_) => [
                   const PopupMenuItem(value: 'rename', child: Text('修改标题')),
+                  PopupMenuItem(value: 'client', child: Text(r['client_id'] == null ? '归到客户…' : '更换客户…')),
                   for (final t in templates)
                     PopupMenuItem(value: 'tpl:${t['id']}', child: Text('用「${t['name']}」重新生成')),
                   if (r['audio_deleted'] != 1) const PopupMenuItem(value: 'retranscribe', child: Text('重新转写')),

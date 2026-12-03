@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import 'ask_page.dart';
 import 'birthdays_page.dart';
 import '../amy_core.dart';
 import '../recorder.dart';
@@ -251,7 +252,7 @@ class _HomePageState extends State<HomePage> {
             const GlowText('艾米', size: 22, weight: FontWeight.w700),
             Text(_dateLine(), style: const TextStyle(fontSize: 11, color: Neon.textDim, letterSpacing: 1)),
           ]),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
           StatusDot(
             label: st.api == null
                 ? '未连接'
@@ -263,8 +264,8 @@ class _HomePageState extends State<HomePage> {
             color: st.api == null ? Neon.amber : listening ? Neon.pink : thinking ? Neon.violet : Neon.green,
           ),
           if (monthCost != null) ...[
-            const SizedBox(width: 8),
-            InkWell(
+            const SizedBox(width: 6),
+            Expanded(child: Align(alignment: Alignment.centerLeft, child: InkWell(
               borderRadius: BorderRadius.circular(20),
               onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScaffold())),
               child: Container(
@@ -273,19 +274,27 @@ class _HomePageState extends State<HomePage> {
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(color: Neon.line),
                 ),
-                child: Text('本月 ¥${monthCost!.toStringAsFixed(2)}',
-                    style: const TextStyle(fontSize: 11, color: Neon.textDim)),
+                child: Text('¥${monthCost!.toStringAsFixed(2)}',
+                    style: const TextStyle(fontSize: 11, color: Neon.textDim), overflow: TextOverflow.ellipsis),
               ),
-            ),
-          ],
-          const Spacer(),
+            ))),
+          ] else
+            const Spacer(),
+          IconButton(
+            tooltip: '问艾米',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.auto_awesome, color: Neon.cyan),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AskPage())),
+          ),
           IconButton(
             tooltip: 'Mac 上的 Claude',
+            visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.terminal, color: Neon.cyan),
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ClaudePage())),
           ),
           IconButton(
             tooltip: '设置',
+            visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.tune, color: Neon.cyan),
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScaffold())),
           ),

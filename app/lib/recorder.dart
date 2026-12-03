@@ -14,6 +14,13 @@ import 'package:record/record.dart';
 class MeetingRecorder extends ChangeNotifier {
   final _mic = AudioRecorder();
   static const _sys = MethodChannel('amy/system_audio');
+  static const _native = MethodChannel('amy/incoming');
+
+  /// 告诉安卓原生层录音状态：刷新通知栏开关和桌面小组件
+  static void _reportState(bool on) {
+    if (!Platform.isAndroid) return;
+    _native.invokeMethod('recordingState', on).catchError((_) => null);
+  }
 
   bool recording = false;
   bool paused = false;
@@ -81,6 +88,7 @@ class MeetingRecorder extends ChangeNotifier {
 
     startedAt = DateTime.now();
     recording = true;
+    _reportState(true);
     paused = false;
     _sw
       ..reset()
@@ -133,6 +141,7 @@ class MeetingRecorder extends ChangeNotifier {
     }
     if (Platform.isAndroid) await FlutterForegroundTask.stopService();
     recording = false;
+    _reportState(false);
     paused = false;
     level = 0;
     notifyListeners();

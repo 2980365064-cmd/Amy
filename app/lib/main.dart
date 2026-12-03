@@ -16,6 +16,7 @@ import 'pages/home_page.dart';
 import 'pages/ledger/ledger_page.dart';
 import 'ledger/store.dart';
 import 'pages/record_page.dart';
+import 'pages/recording_detail.dart';
 import 'pages/questions_page.dart';
 import 'reminders.dart';
 import 'state.dart';
@@ -45,6 +46,9 @@ void handleQuick(String action) {
       });
     case 'record':
       tabIndex.value = 1;
+    case 'record_toggle': // 通知栏开关 / 桌面小组件：没在录就开录，在录就停
+      tabIndex.value = 1;
+      recordToggle.value = true;
     case 'claude':
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => navKey.currentState?.push(MaterialPageRoute(builder: (_) => const ClaudePage())),
@@ -63,6 +67,13 @@ void _openFromNotification(String p) {
     );
   } else {
     if (p.startsWith('ledger:')) tabIndex.value = 3;
+    if (p.startsWith('rec:')) {
+      tabIndex.value = 1;
+      final id = p.substring(4);
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => navKey.currentState?.push(MaterialPageRoute(builder: (_) => RecordingDetailPage(id: id))),
+      );
+    }
   }
 }
 

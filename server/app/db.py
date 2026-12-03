@@ -91,6 +91,20 @@ CREATE TABLE IF NOT EXISTS files (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+-- 同一份文件被反复改写：旧内容留作历史版本（文件仍在磁盘上），主记录始终是最新版
+CREATE TABLE IF NOT EXISTS file_versions (
+    id TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    sha256 TEXT,
+    size INTEGER,
+    title TEXT,
+    saved_at TEXT NOT NULL,                    -- 这个版本当初归档的时间
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fv_file ON file_versions(file_id, saved_at);
+
 -- 客户档案：同一客户的多次沟通串起来
 CREATE TABLE IF NOT EXISTS clients (
     id TEXT PRIMARY KEY,
@@ -151,7 +165,8 @@ def init() -> None:
     for col in ("client_id",        # 放进了哪个客户的分析报告
                 "shelf_state",      # 书架同步：pending 等 Mac 发布 / published 已在书架 / failed
                 "shelf_error",
-                "suggest_dismissed"):  # 不要再建议的客户 id（我点了 ✕）
+                "suggest_dismissed",   # 不要再建议的客户 id（我点了 ✕）
+                "content"):            # 抽取出的正文（全文搜索用），NULL = 还没抽取
         if col not in fcols:
             conn().execute(f"ALTER TABLE files ADD COLUMN {col} TEXT")
     # 待办功能已删除：旧的待办类「待你确认」一律关掉（todos 表的数据保留不动）

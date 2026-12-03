@@ -159,6 +159,13 @@ class Api {
 
   Future<Json> bookDoc(String path) => _call(() => _dio.get('/api/books/doc', queryParameters: {'path': path}));
 
+  /// 统一问答：录音 / 客户 / 文件 / 待办 / 生日 / 书架
+  Future<Json> ask(String q, List<Json> history) => _call(
+    () => _dio.post('/api/ask', data: {'question': q, 'history': history}, options: Options(receiveTimeout: const Duration(minutes: 3))),
+  );
+
+  Future<Json> askStats() => _call(() => _dio.get('/api/ask/stats'));
+
   Future<Json> askBooks(String q) => _call(
     () => _dio.post('/api/books/ask', data: {'question': q}, options: Options(receiveTimeout: const Duration(minutes: 3))),
   );
@@ -202,11 +209,30 @@ class Api {
   Future<void> deleteBirthday(String id) => _call(() => _dio.delete('/api/birthdays/$id'));
 
   // ---------------------------------------------------------- 文件
-  Future<List<Json>> files({String? source, String? q}) async => _list(
+  Future<List<Json>> files({String? source, String? q, String? project}) async => _list(
     await _call(
-      () => _dio.get('/api/files', queryParameters: {'source': ?source, if (q != null && q.isNotEmpty) 'q': q}),
+      () => _dio.get('/api/files', queryParameters: {
+        'source': ?source,
+        'project': ?project,
+        if (q != null && q.isNotEmpty) 'q': q,
+      }),
     ),
   );
+
+  /// 按项目浏览：[{project, count, last_at}]，project 为空串 = 没有项目
+  Future<List<Json>> fileProjects() async => _list(await _call(() => _dio.get('/api/files/projects')));
+
+  /// 版本历史，最新在前（第一项是当前版本，id 为 null）
+  Future<List<Json>> fileVersions(String id) async => _list(await _call(() => _dio.get('/api/files/$id/versions')));
+
+  Future<Json> fileVersionDiff(String id, String vid) =>
+      _call(() => _dio.get('/api/files/$id/versions/$vid/diff'));
+
+  Future<Json> restoreFileVersion(String id, String vid) =>
+      _call(() => _dio.post('/api/files/$id/versions/$vid/restore'));
+
+  Future<void> downloadFileVersion(String id, String vid, String savePath) =>
+      _call(() => _dio.download('/api/files/$id/versions/$vid/download', savePath));
 
   Future<void> downloadFile(String id, String savePath) =>
       _call(() => _dio.download('/api/files/$id/download', savePath));

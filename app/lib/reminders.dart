@@ -3,6 +3,7 @@ import 'dart:ui' show DartPluginRegistrant;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:workmanager/workmanager.dart';
@@ -34,6 +35,11 @@ class Reminders {
     description: '每月 1 号推送上个月的账单总结',
     importance: Importance.high,
   );
+  static const _reportChannel = AndroidNotificationChannel(
+    'amy_report', '录音报告',
+    description: '录音的报告生成好了',
+    importance: Importance.high,
+  );
   static const _syncTask = 'amy-sync';
 
   static Future<void> init({void Function(NotificationResponse)? onTap}) async {
@@ -62,6 +68,7 @@ class Reminders {
     await android?.createNotificationChannel(_todoChannel);
     await android?.createNotificationChannel(_birthdayChannel);
     await android?.createNotificationChannel(_monthlyChannel);
+    await android?.createNotificationChannel(_reportChannel);
     _inited = true;
   }
 
@@ -176,7 +183,52 @@ class Reminders {
   static Future<int?> syncFromServer() async {
     final api = await Api.fromSettings();
     if (api == null) return null;
+    await checkReports(api).catchError((e) => debugPrint('报告检查失败: $e'));
     return reschedule(await api.birthdays());
+  }
+
+  /// 刚上传的录音：先记下来，App 关掉后后台同步也能在它出报告时通知
+  static Future<void> watchReport(String id) async {
+    final prefs = await SharedPreferences.getInstance();
+    final l = prefs.getStringList('amy_reports_watching') ?? [];
+    if (!l.contains(id)) await prefs.setStringList('amy_reports_watching', [...l, id]);
+  }
+
+  /// 录音报告生成好了就推一条通知（点开直接进报告）。
+  /// 记住上次看到「处理中」的录音，下次同步发现它变成 done 就通知。
+  static Future<void> checkReports(Api api) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload(); // 后台 isolate 和前台共用，读最新的
+    final watching = (prefs.getStringList('amy_reports_watching') ?? []).toSet();
+    final recs = await api.recordings();
+    final next = <String>{};
+    for (final r in recs) {
+      final id = r['id'] as String;
+      final status = r['status'];
+      if (status != 'done' && status != 'failed') {
+        next.add(id);
+      } else if (watching.contains(id)) {
+        final ok = status == 'done';
+        await plugin.show(
+          id: notifId('rec:$id'),
+          title: ok ? '报告好了：${r['title']}' : '录音处理失败：${r['title']}',
+          body: ok
+              ? (r['client_name'] != null ? '已归到「${r['client_name']}」，点开查看报告' : '点开查看报告')
+              : '点开重试',
+          notificationDetails: NotificationDetails(
+            android: AndroidNotificationDetails(
+              _reportChannel.id, _reportChannel.name,
+              channelDescription: _reportChannel.description,
+              importance: Importance.high,
+              priority: Priority.high,
+            ),
+            macOS: const DarwinNotificationDetails(presentAlert: true, presentBanner: true, presentSound: true),
+          ),
+          payload: 'rec:$id',
+        );
+      }
+    }
+    await prefs.setStringList('amy_reports_watching', next.toList());
   }
 
   /// 立即弹一条通知（月度账单总结用）
